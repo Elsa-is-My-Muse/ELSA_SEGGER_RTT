@@ -1,16 +1,26 @@
 # ELSA_SEGGER_RTT
 
-ELSA_SEGGER_RTT is a Windows desktop console for receiving and sending data over SEGGER RTT or a serial port. It supports independent RTT receive and send channels, configurable serial framing and flow control, live text and hex output, local captures, and waveform plots.
+A Qt desktop workbench for SEGGER RTT and serial communication. Receive firmware logs, send commands, record traffic, and visualize telemetry in a single window.
 
-## Requirements
+![Terminal workbench running synthetic telemetry](docs/images/terminal.png)
 
-- Windows and Python 3.10 or newer. The source build was checked on 64-bit Windows with Python 3.13.
-- For RTT, install the SEGGER J-Link Software and Documentation Pack and connect a J-Link probe to the target over SWD. The target firmware must initialize SEGGER RTT.
-- For serial, install any driver required by your USB-to-serial adapter and connect it to the target.
+## Features
 
-## Run from source
+| Area | Capabilities |
+| --- | --- |
+| J-Link RTT | Probe discovery and selection, SWD/JTAG, target and speed selection, automatic or explicit control-block discovery, independent RX/TX channels, receive-only mode, and channel descriptors |
+| Serial | Port discovery, editable baud rates, configurable framing and flow control, initial DTR/RTS levels |
+| Terminal | ASCII, UTF-8, and hex views, ANSI foreground colors, legacy color markers, include/exclude filters, timestamps, search, and bounded scrollback |
+| Sending | Text and hex commands, selectable line endings, optional annotation removal, typed history, named presets, repeated sends, raw file sending, partial-write handling, and cancellation |
+| Recording | Paired raw-byte and unfiltered UTF-8 text captures, traffic counters, displayed-output export, and local diagnostic logs |
+| Telemetry | Legacy DLOG, numeric CSV, and comma-terminated numeric groups, up to eight traces, live/paused views, region statistics, and CSV export |
+| Demo | Synthetic telemetry and byte echo for exploring the application without hardware |
 
-Open PowerShell in the repository directory.
+Communication and capture run in a dedicated connection worker. The interface uses bounded buffers and batched updates to remain responsive during continuous data reception.
+
+## Quick start
+
+Install Python 3.10 or newer on Windows and open PowerShell in the repository directory.
 
 ```powershell
 py -3 -m venv .venv
@@ -18,18 +28,46 @@ py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m elsa_segger_rtt
 ```
 
-Open **Settings**, choose **J-Link** or **Serial**, and configure the target. Save the settings, then select **Connect J-Link** or **Connect serial**. See the [usage guide](docs/usage.md) for channel selection, serial settings, filtering, and waveform packets.
+Choose **Demo source** and select **Connect** to explore the console. You can also launch the demo directly.
+
+```powershell
+.\.venv\Scripts\python.exe -m elsa_segger_rtt --demo
+```
+
+For hardware connections, select **J-Link RTT** or **Serial port**, configure the device, and open **Settings** for advanced options.
+
+- RTT requires the SEGGER J-Link Software and Documentation Pack, a compatible probe, and firmware that initializes RTT.
+- Serial communication requires the appropriate device driver and a connected serial interface.
+
+See the [usage guide](docs/usage.md) for connection settings, command formats, recording behavior, and telemetry examples.
+
+## Live waveforms
+
+![Waveform view with a measured region and trace statistics](docs/images/waveforms.png)
+
+Choose a telemetry format in Settings, configure up to eight trace names, and open **Waveforms**. The viewer supports live plotting, trace visibility, pause/resume, adjustable time spans, region measurements, and CSV export.
+
+## Build a Windows executable
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -e '.[build]'
+.\.venv\Scripts\python.exe -m PyInstaller --noconfirm packaging\ELSA_SEGGER_RTT.spec
+```
+
+Launch `dist\ELSA_SEGGER_RTT\ELSA_SEGGER_RTT.exe`. Keep the executable with the other files in its distribution directory. Install the J-Link software separately for RTT use.
 
 ## Repository layout
 
 | Path | Contents |
 | --- | --- |
-| `src/elsa_segger_rtt/` | Desktop UI, transports, waveform viewer, and default settings |
-| `docs/` | Usage, local storage, and build instructions |
-| `packaging/` | PyInstaller specification for Windows |
-| `tests/` | Transport and terminal regression tests |
+| `src/elsa_segger_rtt/` | Qt application, connection worker, communication transports, terminal processing, telemetry, and settings |
+| `docs/` | Usage, development, design references, and example screenshots |
+| `packaging/` | Windows PyInstaller specification |
+| `tests/` | Transport, parser, worker, waveform, and Qt integration regression tests |
 
-Settings and captures are stored under `%LOCALAPPDATA%\ELSA_SEGGER_RTT`. The application uses a local J-Link or serial connection. See the [development guide](docs/development.md) to build a Windows executable.
+Settings, command history, captures, and diagnostic logs live under `%LOCALAPPDATA%\ELSA_SEGGER_RTT`.
+
+See the [development guide](docs/development.md) for architecture, automated tests, and hardware verification. The [design references](docs/references.md) describe related open-source tools and the features that informed this implementation.
 
 ## License
 

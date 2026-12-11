@@ -46,6 +46,23 @@ class TerminalStreamTests(unittest.TestCase):
         self.assertEqual(list(stream.feed('board BDS')), [('board ', None)])
         self.assertEqual(list(stream.feed('', final=True)), [('BDS', None)])
 
+    def test_ansi_foreground_sequences_survive_split_reads(self):
+        text = '\x1b[31mred\n\x1b[38;5;46mgreen\x1b[38;2;1;2;3mcustom\x1b[0mplain'
+        expected = [('red\n', '#EF7070'), ('green', '#00FF00'), ('custom', '#010203'), ('plain', None)]
+        for split in range(len(text) + 1):
+            with self.subTest(split=split):
+                stream = TerminalStream()
+                segments = list(stream.feed(text[:split])) + list(stream.feed(text[split:], final=True))
+                from itertools import groupby
+                merged = [(''.join(part for part, _ in group), color)
+                          for color, group in groupby(segments, key=lambda segment: segment[1])]
+                self.assertEqual(merged, expected)
+
+    def test_filter_flushes_a_matching_unterminated_line(self):
+        stream = TerminalStream()
+        self.assertEqual(list(stream.feed('ready', ('ready',), keep_matches=True)), [])
+        self.assertEqual(list(stream.feed('> ', ('ready',), keep_matches=True, final=True)), [('ready> ', None)])
+
 
 class ChunkTransport(Transport):
     def __init__(self, chunks, mode='asc'):
@@ -93,3 +110,22 @@ class ReceiveTests(unittest.TestCase):
             transport.hw_read()
         self.assertEqual(transport.errors, ['Connection interrupted.'])
         self.assertEqual(transport.read_output(final=True), 'last line\n')
+
+    def test_numeric_csv_telemetry_rejects_invalid_rows(self):
+        transport = ChunkTransport([b'1,-2.5,3e', b'2\r', b'\nNaN,1\n1,inf\n',
+                                    b'1,2,3,4,5,6,7,8,9\n\x1b[32m4,5\x1b[0m\n'])
+        transport.telemetry_format = 'csv'
+        samples = []
+        transport.reg_dlog_M_callback(samples.append)
+        for _ in range(4):
+            transport.hw_read()
+        self.assertEqual(samples, [[1.0, -2.5, 300.0], [4.0, 5.0]])
+
+    def test_numeric_groups_accept_rttview_style_streams(self):
+        transport = ChunkTransport([b'11 22, 33', b' 44,\r\n55 66', b',invalid,77 88,'])
+        transport.telemetry_format = 'groups'
+        samples = []
+        transport.reg_dlog_M_callback(samples.append)
+        for _ in range(3):
+            transport.hw_read()
+        self.assertEqual(samples, [[11.0, 22.0], [33.0, 44.0], [55.0, 66.0], [77.0, 88.0]])

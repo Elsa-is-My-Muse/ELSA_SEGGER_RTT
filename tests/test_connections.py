@@ -81,6 +81,23 @@ class RTTTests(unittest.TestCase):
             self.transport.hw_open(start_address=0x20000000, range_size=32)
         self.probe.rtt_start.assert_called_once_with(0x2000000C)
 
+    def test_probe_selection_interface_and_capacity_limit(self):
+        self.transport.hw_open(probe_serial=123456, interface='JTAG', start_address=0x20000000)
+        self.probe.open.assert_called_once_with(serial_no=123456)
+        self.probe.set_tif.assert_called_once_with(pylink.enums.JLinkInterfaces.JTAG)
+        self.probe.rtt_start.assert_called_once_with(0x20000000)
+        self.probe.memory_read32.assert_not_called()
+        self.probe.rtt_write.return_value = 63
+        self.assertEqual(self.transport.hw_write(b'x' * 100), 63)
+        self.probe.rtt_write.assert_called_once_with(0, b'x' * 63)
+
+    def test_cancelled_range_search_closes_probe(self):
+        cancelled = Mock(side_effect=[False, False, True])
+        with self.assertRaisesRegex(RuntimeError, 'Connection cancelled'):
+            self.transport.hw_open(start_address=0x20000000, range_size=32, cancelled=cancelled)
+        self.probe.rtt_start.assert_not_called()
+        self.probe.close.assert_called_once()
+
 
 class SerialTests(unittest.TestCase):
     def test_configured_framing_and_loopback(self):

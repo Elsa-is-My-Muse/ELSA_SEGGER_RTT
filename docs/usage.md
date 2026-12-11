@@ -1,39 +1,150 @@
 # Usage
 
-## Connect with J-Link RTT
+## Connect to a device
 
-1. Connect the probe to the target over SWD. Confirm that the target is powered and running firmware with RTT enabled.
-2. Open **Settings**, select **J-Link**, and enter a device name recognized by the installed J-Link software. Set the SWD speed in kHz. Enable **Reset on connect** if you intend to reset the target.
-3. Leave **RTT address and search size** empty to use the J-Link RTT discovery mechanism. For a manual search, enter a 4-byte-aligned start address and a size in bytes as two hexadecimal values separated by a space, such as `0x20000000 0x1000`. Use a readable RAM range for your target. A marker found in the range takes precedence over the supplied start address.
-4. Set **RX channel (up)** to the firmware buffer that sends data to the PC and **TX channel (down)** to the buffer that receives data from the PC. Both default to `0`. Leave TX blank for receive-only operation.
-5. Save the settings and select **Connect J-Link**. Check that the firmware initializes RTT and configures the selected channels if the connection reports a missing control block or channel.
+The connection bar contains the transport, its main device fields, RX format, device refresh, advanced settings, and connect/disconnect controls. Connection settings take effect on the next connection.
 
-## Connect to a serial port
+### J-Link RTT
 
-1. Open **Settings** and select **Serial**.
-2. Select the port and match the baud rate, data bits, parity, stop bits, and flow control to the device. The defaults are 115200 baud, 8 data bits, no parity, one stop bit, and no flow control. Select RTS/CTS for hardware flow control or XON/XOFF for software flow control if your device uses it.
-3. Save the settings and select **Connect serial**.
+1. Install the SEGGER J-Link Software and Documentation Pack and connect a probe to an RTT-enabled target.
+2. Select **J-Link RTT** and click **Refresh**. Choose a probe serial number or **Automatic**.
+3. Enter the target device name recognized by the installed J-Link software and the interface speed in kHz.
+4. Open **Settings > J-Link** to select SWD or JTAG and configure the RTT channels. The reset-on-connect option defaults to off.
+5. Select **Connect**. The status bar reports the connection state, byte counts, and receive rate.
 
-## Read, filter, and capture output
+An empty RTT address enables automatic discovery. An exact hexadecimal address, such as `0x20000000`, selects a known control block. An address followed by a hexadecimal size, such as `0x20000000 0x1000`, searches the specified range for the RTT identifier. The address and size must be aligned to four bytes.
 
-- Choose **ASCII**, **UTF-8**, or **Hex** in **Settings**. Unfiltered text appears as it arrives, including prompts without a newline. Active text filters wait for a line feed and skip lines longer than 65,536 characters.
-- Open **Filters**, enter one or more literal strings separated by `&&`, and enable **Filter output**. `DEBUG&&TRACE` matches lines that contain either word. **Keep matches** switches from excluding matching lines to keeping them.
-- Select **Enable timestamps** to prefix text lines with local time. **Start capture** records incoming display output after filtering. The terminal keeps the most recent 500,000 characters in its scrollback. **Save output** saves that scrollback. **Open logs** shows the capture folder in Explorer.
-- Prefix a text line with `BDSCOL(decimal_rgb)` to set its color. `BDSCOL(16711680)Example output` displays the line in red with the marker removed.
+The RX channel selects an RTT up buffer (target to host). The TX channel selects a down buffer (host to target). Set TX to **Receive only** using the minimum value of its spin box to connect to firmware without a down buffer. While connected, **RTT channels** lists the configured buffer names, indices, directions, and capacities. The console uses one selected channel in each direction per connection.
 
-## Send data
+### Serial port
 
-- Use **Text** to send UTF-8. Choose **None**, **LF**, **CR**, or **CRLF** in **Settings**. Parenthesized annotations are removed from text before sending.
-- Use **Hex** to send space-separated byte values such as `01 0A FF`. Hex sends use the supplied bytes directly.
-- If the selected connection accepts only part of a send, the terminal reports the accepted byte count. Check the target state before resending.
-- Use **History** or the Up and Down keys while the input field has focus. History is stored in the local settings file.
+1. Connect the device or USB-to-serial adapter and install its driver if needed.
+2. Select **Serial port** and click **Refresh**. Choose or enter the port name and baud rate.
+3. Open **Settings > Serial** to configure data bits, parity, stop bits, and flow control.
+4. Configure initial DTR and RTS levels as needed by the target.
+5. Select **Connect**.
+
+Flow-control choices include RTS/CTS, XON/XOFF, DSR/DTR, and no flow control. Driver-controlled signal levels follow the selected flow-control mode.
+
+### Demo source
+
+Select **Demo source** and connect to a synthetic telemetry generator with local byte echo. Its packet format follows the telemetry setting. The demo supports the same terminal, send, recording, and waveform controls as a hardware connection.
+
+## Read and search the terminal
+
+Choose **ASCII**, **UTF-8**, or **Hex** in the connection bar before connecting.
+
+- ASCII mode maps bytes directly using Latin-1, preserving all eight-bit values as characters.
+- UTF-8 mode decodes split multibyte sequences incrementally. An optional setting converts literal `\n` sequences to newlines.
+- Hex mode shows space-separated byte values in rows of up to 32 bytes. Telemetry parsing requires a text receive mode.
+- Text modes normalize CR, LF, and CRLF line endings. ANSI SGR foreground colors and legacy `BDSCOL` markers appear as colored text.
+- **Timestamps** adds host timestamps at the start of displayed lines.
+- **Hide matches** and **Keep matches** apply case-sensitive filters to incoming lines. Separate multiple terms with `&&` to match any term.
+- **Follow** follows new data when the terminal is scrolled to the end. Scroll upward or disable Follow to inspect earlier output.
+- Enter text in the search field and use **Prev**, **Next**, or Enter to find matches. **Aa** enables case-sensitive search.
+
+The visible terminal retains up to 500,000 characters and 10,000 lines. Extremely long lines wrap at 4,096 characters for display. When the display backlog reaches its limits, the console removes the oldest pending output and reports the trimming in the notice area. Recording preserves the bytes received by the transport independently of these display limits.
+
+## Send commands and files
+
+The Commands panel supports both text and hexadecimal payloads.
+
+- **Text** encodes the editor contents as UTF-8 and appends the selected line ending (None, LF, CRLF, or CR). Disable **Strip annotations** to preserve parenthesized text and surrounding whitespace exactly.
+- **Hex** accepts space-separated hexadecimal bytes such as `00 01 A5 FF` or a continuous string such as `0001A5FF`. It sends the resulting bytes without a line ending.
+- **Send file** reads a nonempty file of up to 1 MiB and transmits its bytes directly.
+- **Show TX** displays a short preview after the driver has accepted a complete payload.
+
+The worker maintains a bounded queue of up to 32 jobs and 2 MiB of pending bytes. Each payload is limited to 1 MiB. Short writes advance by the confirmed byte count, so the remaining suffix can be sent in subsequent writes. A send that makes no progress for three seconds stops pending sends and repetition. If a driver reports a timeout with unknown progress, the connection closes and the payload requires manual review before another send.
+
+Set a repeat interval between 50 and 600,000 ms and choose **Start repeat** to transmit a fixed snapshot of the current command. The worker schedules the next repeat when the send queue is available, without accumulating missed repetitions. **Stop repeat** prevents further repetitions and lets the active payload finish. **Cancel pending sends** also discards unsent bytes when the current driver call returns.
+
+The last 30 accepted command requests are saved with their text, format, line ending, and annotation setting. Select a recent command or use Ctrl+Up and Ctrl+Down in the editor. **Save preset** stores a named command for later reuse, and **Remove** deletes the selected preset. The application supports up to 32 named presets.
+
+## Record and export terminal data
+
+While connected, choose **Record** to start a pair of timestamped files in the local capture folder.
+
+| Extension | Contents |
+| --- | --- |
+| `.bin` | Raw RX bytes delivered by the transport while recording |
+| `.txt` | Unfiltered decoded RX text with terminal color markers removed and optional timestamps |
+
+The status bar displays the active recording state. **Stop recording** flushes and closes both files. Disconnecting also closes an active recording. A file error stops recording and reports the error while communication continues.
+
+**Save** exports the displayed terminal scrollback. **File > Open capture folder** opens the local folder. Clearing the terminal affects its visible scrollback. The raw capture can be used to inspect the exact received byte stream, including data outside the current filter or scrollback limits.
 
 ## Plot telemetry
 
-Configure one to three trace names separated by `&&`, set a Y-axis range, and select **Waveforms** while connected. The viewer reads line-terminated packets in the existing `TAG=DLOG` format. For example, `TAG=DLOG M*2(125,-50,300)` followed by a newline yields `1.25`, `-0.50`, and `3.00`. The number after `*` sets the decimal scale. Use a text receive mode for plotting.
+Select a packet format in **Settings > Telemetry** and enter one to eight distinct trace names separated by `&&`. The default names are `X&&Y&&Z`. Set the Y-axis label and optional manual Y range there. The viewer uses a host elapsed-time axis, measured from the start of the connection.
 
-The viewer keeps approximately six minutes of recent data for review. Right-click the plot to pause, choose a visible time span, hide individual traces, or inspect statistics over a selected region. Use **Return to live data** after reviewing earlier samples.
+### Legacy DLOG
+
+Send a newline-terminated packet such as the following.
+
+```text
+TAG=DLOG SN(0)M*2(125,-50,300)
+```
+
+The three values are `1.25`, `-0.50`, and `3.00`. The number after `*` specifies the decimal scale. Optional legacy color markers can precede the packet.
+
+### Numeric CSV
+
+Send one to eight comma-separated finite numbers per newline-terminated row.
+
+```text
+1.25,-0.50,3.00
+1.50,-0.25,3.25
+```
+
+### Numeric groups
+
+Use comma-terminated groups containing whitespace-separated numeric values. This format is compatible with the numeric-group convention used by RTTView.
+
+```text
+1.25 -0.50 3.00, 1.50 -0.25 3.25,
+```
+
+In both numeric modes, invalid rows or groups are skipped. Missing trace values remain empty in CSV exports. Configure trace names for the number of values you want to display, up to eight.
+
+### Inspect and export
+
+Open **Waveforms** during or after a connection. Use the trace checkboxes to hide individual series, **Span** to choose the live time window, and **Auto Y** to enable automatic vertical scaling.
+
+**Pause** freezes the review data while incoming samples continue to accumulate in the live buffer. Pan or zoom to inspect the frozen view. **Measure region** pauses the view and creates a draggable interval with sample count, minimum, maximum, mean, peak-to-peak, and RMS values for each trace.
+
+**Export CSV** writes the retained data, or the paused snapshot during review. With a measurement region active, the export includes the samples inside the selected interval. **Resume live** returns to incoming data.
+
+The live buffer retains at most 100,000 sample rows and up to six minutes of recent data. At high sample rates the row limit determines the retained duration. A new connection starts a new time axis and clears the waveform history.
+
+## Keyboard shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| Ctrl+D | Connect or disconnect |
+| F5 | Refresh devices |
+| Ctrl+, | Open settings |
+| Ctrl+1 / Ctrl+2 | Terminal / Waveforms |
+| Ctrl+F | Focus terminal search |
+| Ctrl+Enter | Send the command in the editor |
+| Ctrl+Up / Ctrl+Down | Recall commands in the editor |
+| Ctrl+R | Start or stop recording |
+| Ctrl+S | Save terminal output |
+| Ctrl+L | Clear terminal scrollback |
+| Ctrl+O | Open the capture folder |
+
+## Troubleshooting
+
+| Symptom | Check |
+| --- | --- |
+| The J-Link device list cannot refresh | Install the matching J-Link software and confirm the probe is connected. |
+| RTT control block unavailable | Confirm the firmware initializes RTT, select the correct target and interface, and verify the optional address or range. |
+| RTT TX channel unavailable | Select a configured down buffer or choose receive-only mode. |
+| Serial connection fails | Refresh the device list and check the selected port, driver, and framing settings. |
+| No waveform samples | Select a text receive format and confirm the telemetry packets have the expected format and delimiters. |
+| A send stalls | Check the target's receive processing and available buffer space before issuing another command. |
+
+Cancellation and disconnect take effect after the current driver operation returns. Discovery, polling, and recording run outside the Qt event loop.
 
 ## Local data
 
-The application saves settings and send history in `%LOCALAPPDATA%\ELSA_SEGGER_RTT\config.json`. Captures and the diagnostic log live in the `logs` subdirectory. Review captures before sharing them because they may contain raw device output. Delete the configuration file with the app closed to restore the packaged defaults.
+Configuration and command history are saved in `%LOCALAPPDATA%\ELSA_SEGGER_RTT\config.json`. The `logs` directory holds captures, waveform exports, terminal exports, and rotating application logs. Review these local files before sharing because device output and command history may contain confidential information. Delete the configuration file with the application closed to restore the packaged defaults.

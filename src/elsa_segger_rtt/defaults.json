@@ -1,5 +1,11 @@
 {
-    "jk_chip": ["Cortex-M4", "Cortex-M0", "Cortex-M3", "Cortex-M7", "Cortex-M33"],
+    "jk_chip": [
+        "Cortex-M4",
+        "Cortex-M0",
+        "Cortex-M3",
+        "Cortex-M7",
+        "Cortex-M33"
+    ],
     "jk_con_reset": false,
     "jk_speed": 4000,
     "rtt_rx_channel": 0,
@@ -8,13 +14,26 @@
     "filter": "",
     "filter_en": false,
     "filter_inverse": false,
-    "font": ["Consolas", "Calibri"],
+    "font": [
+        "Consolas",
+        "Calibri"
+    ],
     "font_size": 12,
     "user_input_data": [],
     "curves_name": "X&&Y&&Z",
-    "y_range": [-100, 100],
+    "y_range": [
+        -100,
+        100
+    ],
     "y_label_text": "Value",
-    "ser_baud": [115200, 9600, 19200, 38400, 57600, 230400],
+    "ser_baud": [
+        115200,
+        9600,
+        19200,
+        38400,
+        57600,
+        230400
+    ],
     "ser_com": "",
     "ser_data_bits": 8,
     "ser_parity": "N",
@@ -22,5 +41,24 @@
     "ser_flow_control": "none",
     "char_format": "asc",
     "line_break": "\n",
-    "rtt_block_address": ["", ""]
+    "rtt_block_address": [
+        "",
+        ""
+    ],
+    "jk_probe_serial": "",
+    "jk_interface": "SWD",
+    "ser_dtr": true,
+    "ser_rts": true,
+    "rx_escaped_newlines": true,
+    "timestamps": false,
+    "follow_output": true,
+    "tx_mode": "Text",
+    "strip_annotations": true,
+    "repeat_interval_ms": 1000,
+    "command_presets": [],
+    "telemetry_format": "dlog",
+    "wave_span_s": 10,
+    "wave_auto_y": true,
+    "tx_echo": false,
+    "command_history": []
 }

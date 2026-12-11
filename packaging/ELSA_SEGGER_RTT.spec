@@ -6,7 +6,7 @@ analysis = Analysis(
     [str(src / 'elsa_segger_rtt' / '__main__.py')],
     pathex=[str(src)],
     datas=[(str(src / 'elsa_segger_rtt' / 'defaults.json'), 'elsa_segger_rtt')],
-    excludes=['scipy'],
+    excludes=['scipy', 'PyQt5', 'PyQt6', 'PySide2', 'PySimpleGUI', 'tkinter'],
 )
 pyz = PYZ(analysis.pure)
 exe = EXE(

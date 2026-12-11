@@ -1,527 +1,303 @@
-from time import perf_counter
-import pyqtgraph as pg
-from multiprocessing import Process, Queue, Value
-from queue import Empty
+"""Integrated Qt telemetry plots with bounded history, statistics, and CSV export."""
+
+import csv
+import os
+from datetime import datetime
+from pathlib import Path
+from time import monotonic
+
 import numpy as np
-from pyqtgraph.Qt import QtCore
-import math
-from functools import partial
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QCheckBox, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QPushButton,
+    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+)
 
-global wave_data_q, wave_run_flag, wave_cmd_q, wave_obj, wave_pause_flag
+os.environ['PYQTGRAPH_QT_LIB'] = 'PySide6'
+import pyqtgraph as pg
 
-
-MENU_PAUSE_TEXT = ['Pause', 'Resume']
-MENU_REGION_TEXT = ['Show region statistics', 'Hide region statistics']
-MENU_GO_BACK_WAVE_FRONT = ['Return to live data']
-MENU_HIDE_TEXT = ['Show traces', '[x]', '[ ]']
-
-
-def find_nearest(array, value):
-    idx = np.searchsorted(array, value, side="left")
-    if idx > 0 and (idx == len(array) or math.fabs(value - array[idx - 1]) < math.fabs(value - array[idx])):
-        return idx - 1
-    else:
-        return idx
+from .commands import trace_names
 
 
-def wave_queue_clr(q):
-    while True:
-        try:
-            q.get_nowait()
-        except Empty:
+MAX_TRACES = 8
+MAX_SAMPLES = 100_000
+MAX_HISTORY_S = 360
+TRACE_COLORS = ('#68D5E8', '#F2BD6B', '#AC93F5', '#6DD6A1', '#F18C8C', '#89ACFF', '#F3A7DC', '#C6D5DE')
+
+
+class SampleBuffer:
+    """A chronological ring of timestamps and up to eight numeric values."""
+
+    def __init__(self, capacity=MAX_SAMPLES, history_s=MAX_HISTORY_S):
+        self.capacity = capacity
+        self.history_s = history_s
+        self._data = np.empty((capacity, MAX_TRACES + 1), dtype=np.float64)
+        self.clear()
+
+    def clear(self):
+        self._start = 0
+        self._count = 0
+
+    def __len__(self):
+        return self._count
+
+    def extend(self, rows):
+        for timestamp, values in rows:
+            end = (self._start + self._count) % self.capacity
+            row = self._data[end]
+            row.fill(np.nan)
+            row[0] = timestamp
+            count = min(len(values), MAX_TRACES)
+            row[1:count + 1] = values[:count]
+            if self._count == self.capacity:
+                self._start = (self._start + 1) % self.capacity
+            else:
+                self._count += 1
+            while self._count and self._data[self._start, 0] < timestamp - self.history_s:
+                self._start = (self._start + 1) % self.capacity
+                self._count -= 1
+
+    def snapshot(self):
+        if not self._count:
+            return np.empty((0, MAX_TRACES + 1), dtype=np.float64)
+        end = self._start + self._count
+        if end <= self.capacity:
+            return self._data[self._start:end].copy()
+        return np.concatenate((self._data[self._start:], self._data[:end - self.capacity]))
+
+
+def region_data(data, lower, upper):
+    start = np.searchsorted(data[:, 0], min(lower, upper), side='left')
+    end = np.searchsorted(data[:, 0], max(lower, upper), side='right')
+    return data[start:end]
+
+
+def trace_statistics(values):
+    finite = values[np.isfinite(values)]
+    if not len(finite):
+        return None
+    low, high = float(np.min(finite)), float(np.max(finite))
+    return len(finite), low, high, float(np.mean(finite)), high - low, float(np.sqrt(np.mean(finite ** 2)))
+
+
+def write_waveform_csv(path, names, data):
+    with path.open('w', encoding='utf-8', newline='') as output:
+        writer = csv.writer(output)
+        writer.writerow(('time_s', *names))
+        for row in data:
+            writer.writerow((f'{row[0]:.6f}', *(f'{value:.12g}' if np.isfinite(value) else ''
+                                               for value in row[1:len(names) + 1])))
+
+
+class WaveformPanel(QWidget):
+    def __init__(self, settings, directory, notify, dirty, parent=None):
+        super().__init__(parent)
+        self._settings = settings
+        self._directory = directory
+        self._notify = notify
+        self._dirty = dirty
+        self._buffer = SampleBuffer()
+        self._frozen = None
+        self._shown = self._buffer.snapshot()
+        self._last_update = 0.0
+        self._needs_render = True
+        self._names = []
+        self._curves = []
+        self._visibility = []
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(8)
+        tools = QHBoxLayout()
+        self.pause = QPushButton('Pause')
+        self.pause.setCheckable(True)
+        self.pause.toggled.connect(self._set_paused)
+        self.span = QComboBox()
+        for seconds in (2, 5, 10, 30, 60, 360):
+            self.span.addItem(f'{seconds} s' if seconds < 60 else f'{seconds // 60} min', seconds)
+        self.span.setCurrentIndex(self.span.findData(settings['wave_span_s']))
+        self.span.currentIndexChanged.connect(self._set_span)
+        self.auto_y = QCheckBox('Auto Y')
+        self.auto_y.setChecked(settings['wave_auto_y'])
+        self.auto_y.toggled.connect(self._set_auto_y)
+        self.region_toggle = QCheckBox('Measure region')
+        self.region_toggle.toggled.connect(self._set_region)
+        export = QPushButton('Export CSV')
+        export.clicked.connect(self.export_csv)
+        clear = QPushButton('Clear')
+        clear.clicked.connect(self.clear)
+        tools.addWidget(self.pause)
+        tools.addWidget(QLabel('Span'))
+        tools.addWidget(self.span)
+        tools.addWidget(self.auto_y)
+        tools.addWidget(self.region_toggle)
+        tools.addStretch()
+        tools.addWidget(export)
+        tools.addWidget(clear)
+        root.addLayout(tools)
+
+        self._trace_bar = QGridLayout()
+        self._trace_bar.setHorizontalSpacing(12)
+        self._trace_bar.setVerticalSpacing(4)
+        root.addLayout(self._trace_bar)
+        self.plot = pg.PlotWidget(background='#101720')
+        plot_item = self.plot.getPlotItem()
+        plot_item.setLabel('bottom', 'Time', units='s')
+        plot_item.showGrid(x=True, y=True, alpha=0.18)
+        plot_item.setMenuEnabled(False)
+        plot_item.setClipToView(True)
+        plot_item.setDownsampling(auto=True, mode='peak')
+        plot_item.getAxis('bottom').setTextPen('#91A4BB')
+        plot_item.getAxis('left').setTextPen('#91A4BB')
+        self.plot.setMouseEnabled(x=True, y=True)
+        root.addWidget(self.plot, 1)
+        self.region = pg.LinearRegionItem(brush=pg.mkBrush(86, 150, 236, 38),
+                                          pen=pg.mkPen('#7AA9F9'), movable=True)
+        self.region.setZValue(10)
+        self.plot.addItem(self.region, ignoreBounds=True)
+        self.region.hide()
+        self.region.sigRegionChangeFinished.connect(self._update_statistics)
+        self.info = QLabel('Waiting for telemetry')
+        self.info.setObjectName('muted')
+        root.addWidget(self.info)
+        self.stats = QTableWidget(0, 7)
+        self.stats.setHorizontalHeaderLabels(('Trace', 'Samples', 'Min', 'Max', 'Mean', 'P-P', 'RMS'))
+        self.stats.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.stats.verticalHeader().hide()
+        self.stats.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.stats.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
+        self.stats.setAlternatingRowColors(True)
+        self.stats.setVisible(False)
+        root.addWidget(self.stats)
+        self.apply_settings(settings)
+
+    def apply_settings(self, settings):
+        names = trace_names(settings['curves_name'])
+        if names != self._names:
+            for curve in self._curves:
+                self.plot.removeItem(curve)
+            while self._trace_bar.count():
+                item = self._trace_bar.takeAt(0)
+                if item.widget():
+                    item.widget().deleteLater()
+            self._names = names
+            self._curves = []
+            self._visibility = []
+            for index, (name, color) in enumerate(zip(names, TRACE_COLORS)):
+                curve = self.plot.plot(pen=pg.mkPen(color, width=1.5), connect='finite', antialias=True)
+                checkbox = QCheckBox(name if len(name) <= 16 else name[:13] + '...')
+                checkbox.setToolTip(name)
+                checkbox.setChecked(True)
+                checkbox.setStyleSheet(f'QCheckBox {{ color: {color}; font-weight: 600; }}')
+                checkbox.toggled.connect(curve.setVisible)
+                self._trace_bar.addWidget(checkbox, index // 4, index % 4)
+                self._curves.append(curve)
+                self._visibility.append(checkbox)
+            self._trace_bar.setColumnStretch(4, 1)
+        self.plot.setLabel('left', settings['y_label_text'])
+        self.stats.setRowCount(len(names))
+        self.stats.setFixedHeight(29 + 29 * min(len(names), 5))
+        self._apply_y_range()
+        self._needs_render = True
+
+    def append_samples(self, rows):
+        if rows:
+            self._buffer.extend(rows)
+            self._needs_render = True
+
+    def render(self, force=False):
+        if not force and (not self.isVisible() or not self._needs_render or monotonic() - self._last_update < 0.1):
             return
+        self._last_update = monotonic()
+        self._needs_render = False
+        if self._frozen is not None and not force:
+            self.info.setText(f'Paused  |  {len(self._frozen):,} samples in view  |  {len(self._buffer):,} retained live')
+            return
+        self._shown = self._buffer.snapshot() if self._frozen is None else self._frozen
+        for index, curve in enumerate(self._curves):
+            curve.setData(self._shown[:, 0], self._shown[:, index + 1])
+        if self._frozen is None:
+            end = float(self._shown[-1, 0]) if len(self._shown) else 0
+            span = self.span.currentData()
+            self.plot.setXRange(max(0, end - span), max(span, end), padding=0)
+        text = f'{len(self._buffer):,} retained samples' if len(self._shown) else 'Waiting for telemetry'
+        if self._frozen is not None:
+            text = f'Paused  |  {len(self._frozen):,} samples in view'
+        self.info.setText(text)
+        if self.region_toggle.isChecked():
+            self._update_statistics()
 
-
-def app_range(start, dt, num):
-    r = []
-    for idx in range(num):
-        start += dt
-        r.append(start)
-
-    return r
-
-
-class SceneMouseFilter(QtCore.QObject):
-    """Observe scene mouse events alongside the normal pyqtgraph handlers."""
-
-    def __init__(self, scene, press, release):
-        super().__init__(scene)
-        self.press = press
-        self.release = release
-
-    def eventFilter(self, _watched, event):
-        if event.type() == QtCore.QEvent.Type.GraphicsSceneMousePress:
-            self.press(event)
-        elif event.type() == QtCore.QEvent.Type.GraphicsSceneMouseRelease:
-            self.release(event)
-        return False
-
-
-class Waveform:
-    def __init__(self, wave_sample_start, data_q, cmd_q, plot, pen_color, name, y_range,
-                 y_text='', y_unit='', x_text='Time', x_unit='s', label_xy=None, label_odr=None):
-        self.last_run_s = self.run_s = perf_counter()
-        self.start_time_s = self.last_time_s = 0
-        self.cur_time_s = 0
-        self.sta_inf_update_time = 0
-        self.curve_max_point = 0
-        self.mouse_press_x = 0
-        self.mouse_move_x = 0
-        self.curve_start_move = False
-        self.curve_move_pause = False
-        self.start_move_index = 0
-        self.mouse_is_press = False
-        self.mouse_move_sensitivity = 0.2
-        self.visible_area_max_point = 0
-        self.wave_sample_start = wave_sample_start
-        self.sta_inf_update_time_s = 5
-        self.x_time_s = []
-        self.y_data = {}
-        self.curve = []
-        self.curve_pen_color = pen_color
-        self.axis_name = name
-        self.data_q = data_q
-        self.cmd_q = cmd_q
-        self.plot = plot
-        self.vb = plot.getViewBox()
-        self.axis_x = plot.getAxis('bottom')
-        self.axis_x.setTickSpacing(major=1, minor=1)
-        for n in name:
-            self.y_data[n] = []
-        self.plot.addLegend()
-        for i in range(len(name)):
-            self.curve.append(self.plot.plot(pen=pg.mkPen(self.curve_pen_color[i], width=2), name=self.axis_name[i]))
-
-        self.plot.setLabel('bottom', x_text, x_unit)
-        self.plot.setLabel('left', text=y_text, units=y_unit)
-        self.plot.setYRange(y_range[0], y_range[1])
-        self.plot.showGrid(x=True, y=True)
-        self.plot.setMouseEnabled(x=False, y=True)
-        self.menu_pause = self.vb.menu.addAction(MENU_PAUSE_TEXT[0])
-        self.menu_pause.triggered.connect(self.menu_context_pause)
-        self.menu_region = self.vb.menu.addAction(MENU_REGION_TEXT[0])
-        self.menu_region.triggered.connect(self.menu_context_region)
-        self.wave_front = self.vb.menu.addAction(MENU_GO_BACK_WAVE_FRONT[0])
-        self.wave_front.triggered.connect(self.go_back_wave_front)
-
-        self.wave_is_display = [True for _ in self.axis_name]
-        self.menu_hide_curve = self.vb.menu.addMenu(MENU_HIDE_TEXT[0])
-        self.menu_hide_action = []
-        for index, v in enumerate(self.axis_name):
-            self.menu_hide_action.append(self.menu_hide_curve.addAction(MENU_HIDE_TEXT[1] + ' ' + v))
-            self.menu_hide_action[index].triggered.connect(partial(self.wave_hide, v))
-
-        scene = self.plot.scene()
-        self._mouse_filter = SceneMouseFilter(scene, self.mouse_press, self.mouse_release)
-        scene.installEventFilter(self._mouse_filter)
-        scene.sigMouseMoved.connect(self.mouse_move)
-
-        self.menu_x_range = self.vb.menu.addMenu('Visible time span')
-        self.x_range_x10 = self.menu_x_range.addAction('[x] 10 s')
-        self.x_range_x5 = self.menu_x_range.addAction(' 5s')
-        self.x_range_x2 = self.menu_x_range.addAction(' 2s')
-        self.x_range_x10.triggered.connect(self.x_axis_range_x10)
-        self.x_range_x2.triggered.connect(self.x_axis_range_x2)
-        self.x_range_x5.triggered.connect(self.x_axis_range_x5)
-
-        self.forced_update_wave = False
-
-        self.lr = pg.LinearRegionItem()
-        self.text = pg.TextItem("sta", anchor=(0, 0), angle=0, border='w', fill=(0, 0, 255, 100))
-
-        self.label_odr = label_odr
-
-        self.data_save_max_time_min = 6
-        self.curve_start_move_time_s = 10
-        self.drag_start_distance = 20
-        self.curve_start_move_time_s_last = 0
-        self.label_xy = label_xy
-        self.right_but_is_press = False
-        self.odr_update_time = 0
-
-        self.dt_interval = []
-        self.dt_num = []
-        self.mean_dt = 0
-
-    def set_wave_display(self, index, display=True):
-        self.wave_is_display[index] = display
-        if display:
-            self.curve[index].setPen(self.curve_pen_color[index], width=2)
+    def _set_paused(self, paused):
+        if paused:
+            self._frozen = self._buffer.snapshot()
         else:
-            self.curve[index].setPen('#00000000', width=1)
-
-    def wave_hide(self, curver_name):
-        index = self.axis_name.index(curver_name)
-        if self.menu_hide_action[index].text().startswith(MENU_HIDE_TEXT[1]):
-            self.menu_hide_action[index].setText(MENU_HIDE_TEXT[2] + ' ' + self.axis_name[index])
-            self.set_wave_display(index, display=False)
-        else:
-            self.set_wave_display(index)
-            self.menu_hide_action[index].setText(MENU_HIDE_TEXT[1] + ' ' + self.axis_name[index])
-
-    def sta_inf_update_time_set_ms(self, ms):
-        pass
-
-    def x_axis_range_x10(self):
-        self.curve_start_move_time_s = 10
-        self.drag_start_distance = 20
-        self.x_range_x10.setText('[x] 10 s')
-        self.x_range_x5.setText(' 5s')
-        self.x_range_x2.setText(' 2s')
-
-    def x_axis_range_x5(self):
-        self.curve_start_move_time_s = 5
-        self.drag_start_distance = 15
-        self.x_range_x10.setText(' 10s')
-        self.x_range_x5.setText('[x] 5 s')
-        self.x_range_x2.setText(' 2s')
-
-    def x_axis_range_x2(self):
-        self.curve_start_move_time_s = 2
-        self.drag_start_distance = 3
-        self.x_range_x10.setText('10s')
-        self.x_range_x5.setText('5s')
-        self.x_range_x2.setText('[x] 2 s')
-
-    def mouse_press(self, ev):
-        if ev.button() == QtCore.Qt.MouseButton.LeftButton:
-            pos = ev.scenePos()
-            if self.vb.sceneBoundingRect().contains(pos) and not self.right_but_is_press:
-                self.mouse_press_x = pos.x()
-                if self.menu_region.text() == MENU_REGION_TEXT[1]:
-                    region = self.lr.getRegion()
-                    r_map_x1 = self.vb.mapToView(QtCore.QPointF(region[0], 0)).x()
-                    r_map_x2 = self.vb.mapToView(QtCore.QPointF(region[1], 0)).x()
-                    press_x1 = self.vb.mapSceneToView(pos).x()
-
-                    if press_x1 < r_map_x1 - 0.2 or press_x1 > r_map_x2 + 0.2:
-                        self.mouse_is_press = True
-                else:
-                    self.mouse_is_press = True
-            self.right_but_is_press = False
-        else:
-            self.right_but_is_press = True
-
-    def mouse_release(self, _event):
-        self.mouse_is_press = False
-
-    def mouse_move(self, pos):
-        if self.vb.sceneBoundingRect().contains(pos):
-            map_pos = self.vb.mapSceneToView(pos)
-            self.label_xy.setText('x:%0.6f' % map_pos.x() + ' y:%0.6f' % map_pos.y())
-            self.mouse_move_x = pos.x()
-
-    def mouse_move_sensitivity_set(self, sensitivity):
-        self.mouse_move_sensitivity = sensitivity
-
-    def wave_set_start_move_time_s(self, time_s=10):
-        if time_s < 3:
-            time_s = 3
-        self.curve_start_move_time_s = time_s
-
-    def wave_set_data_save_max_time_min(self, time_min):
-        if time_min < 1:
-            time_min = 1
-        self.data_save_max_time_min = time_min
-
-    def wave_cmd_rx(self):
-        q_size = self.cmd_q.qsize()
-        if q_size > 0:
-            cmd = self.cmd_q.get()
-            if cmd == 'wave reset':
-                self.wave_update_start()
-
-    def wave_update(self):
-        """Process new samples and refresh the visible plot."""
-        self.wave_cmd_rx()
-
-        self.sta_inf_update_time += 1
-        if self.sta_inf_update_time > self.sta_inf_update_time_s:
-            self.sta_inf_update_time = 0
-            self.region_sta_inf_view()
-
-        self.odr_update_time += 1
-        if self.odr_update_time >= 100:
-            self.odr_update_time = 0
-            if self.mean_dt != 0:
-                odr_str = 'Mean ODR: %0.1f Hz' % (1 / self.mean_dt)
-            else:
-                odr_str = 'Mean ODR: in calculation...'
-            self.label_odr.setText(odr_str)
-
-        if self.wave_sample_start.value:
-            self.run_s = perf_counter()
-            q_size = self.data_q.qsize()
-            if q_size > 0:
-                self.dt_interval.append(self.run_s - self.last_run_s)
-                self.dt_num.append(q_size)
-                if len(self.dt_interval) > 20:
-                    del self.dt_interval[0]
-                    del self.dt_num[0]
-                self.mean_dt = sum(self.dt_interval) / sum(self.dt_num)
-                self.last_run_s = self.run_s
-
-                self.x_time_s += app_range(self.cur_time_s, self.mean_dt, q_size)
-                self.cur_time_s = self.x_time_s[-1]
-
-                for _ in range(q_size):
-                    data = self.data_q.get()
-                    index = 0
-                    data_len = len(data)
-                    axis_len = len(self.axis_name)
-                    if data_len > axis_len:
-                        data = data[:-(data_len - axis_len)]
-
-                    for _, v in enumerate(data):
-                        self.y_data[self.axis_name[index]].append(v)
-                        index += 1
-
-                if self.cur_time_s > self.data_save_max_time_min * 60:
-                    del self.x_time_s[0:q_size]
-                    for name in self.axis_name:
-                        del self.y_data[name][0:q_size]
-
-                state = self.visible_area_change()
-                if not self.wave_drag():
-                    if self.cur_time_s <= self.data_save_max_time_min * 60:
-                        self.curve_max_point += q_size
-
-                    start_idx = self.curve_max_point - self.visible_area_max_point
-                    end_idx = self.curve_max_point
-                    for index, c in enumerate(self.curve):
-                        c.setData(x=self.x_time_s[start_idx:end_idx],
-                                  y=self.y_data[self.axis_name[index]][start_idx:end_idx])
-                elif state:
-                    self.forced_update_wave = True
-
-        else:
-            if self.visible_area_change():
-                self.forced_update_wave = True
-            self.wave_drag()
-
-        if self.forced_update_wave:
-            start_idx = self.curve_max_point - self.visible_area_max_point
-            end_idx = self.curve_max_point
-            for index, c in enumerate(self.curve):
-                c.setData(x=self.x_time_s[start_idx:end_idx],
-                          y=self.y_data[self.axis_name[index]][start_idx:end_idx])
-            self.forced_update_wave = False
-
-    def visible_area_change(self):
-        state = False
-        delta_time_s = self.cur_time_s - self.start_time_s
-        if delta_time_s >= self.curve_start_move_time_s:
-            if self.curve_start_move_time_s_last != self.curve_start_move_time_s:
-                state = self.curve_start_move = True
-                s_idx = find_nearest(self.x_time_s, self.cur_time_s - self.curve_start_move_time_s)
-                self.visible_area_max_point = len(self.x_time_s[s_idx:])
-                self.curve_start_move_time_s_last = self.curve_start_move_time_s
-        else:
-            self.curve_start_move = False
-            self.visible_area_max_point = self.curve_max_point
-
-        return state
-
-    def wave_drag(self):
-        if self.mouse_is_press and self.curve_start_move:
-            distance = self.mouse_move_x - self.mouse_press_x
-            if distance >= self.drag_start_distance or distance <= -self.drag_start_distance:
-                self.curve_move_pause = True
-                self.mouse_press_x = self.mouse_move_x
-                if self.mean_dt != 0:
-                    move_point_count = int((40.0 / (self.mean_dt * 1000)) * distance)
-                else:
-                    move_point_count = int(distance)
-                self.curve_max_point -= move_point_count
-
-                data_len = len(self.x_time_s)
-                if self.curve_max_point >= data_len:
-                    self.curve_max_point = data_len
-                    self.curve_move_pause = False
-                if self.curve_max_point < self.visible_area_max_point:
-                    self.curve_max_point = self.visible_area_max_point
-
-                start_idx = self.curve_max_point - self.visible_area_max_point
-                end_idx = self.curve_max_point
-                for index, c in enumerate(self.curve):
-                    c.setData(x=self.x_time_s[start_idx:end_idx],
-                              y=self.y_data[self.axis_name[index]][start_idx:end_idx])
-        return self.curve_move_pause
-
-    def wave_update_stop(self):
-        self.wave_sample_start.value = 0
-
-    def wave_update_start(self):
-        self.wave_sample_start.value = 1
-        self.curve_max_point = 0
-        self.curve_start_move = False
-        self.curve_move_pause = False
-        self.curve_start_move_time_s_last = 0
-
-        del self.x_time_s[:]
-        for index in range(len(self.axis_name)):
-            del self.y_data[self.axis_name[index]][:]
-
-        self.last_time_s = 0
-        self.cur_time_s = self.start_time_s = 0
-        self.last_run_s = self.run_s = perf_counter()
-
-        self.dt_interval = []
-        self.dt_num = []
-
-        wave_queue_clr(self.data_q)
-
-    def region_to_list_index_map(self):
-        region = self.lr.getRegion()
-        map_x1 = self.vb.mapToView(QtCore.QPointF(region[0], 0))
-        map_x2 = self.vb.mapToView(QtCore.QPointF(region[1], 0))
-        x1 = find_nearest(self.x_time_s, map_x1.x())
-        x2 = find_nearest(self.x_time_s, map_x2.x())
-
-        return [x1, x2]
-
-    def region_sta_inf_cal(self):
-        """Summarize the samples inside the selected region."""
-        x1, x2 = self.region_to_list_index_map()
-
-        delta_t = abs(self.x_time_s[x1] - self.x_time_s[x2])
-        str_inf = f"Duration: {delta_t:.3f} s\n\n"
-
-        for index in range(len(self.axis_name)):
-            if self.wave_is_display[index]:
-                y_data = self.y_data[self.axis_name[index]][x1:x2 + 1]
-                y_max = np.max(y_data)
-                y_min = np.min(y_data)
-                y_mean = np.mean(y_data)
-                y_std = np.std(y_data)
-                str_inf += self.axis_name[index] + '-max:{:0.3f},min:{:0.3f},mean:{:0.3f},std:{:0.3f}'.format(y_max,
-                                                                                                              y_min,
-                                                                                                              y_mean,
-                                                                                                              y_std)
-            else:
-                continue
-            str_inf += '\n\n'
-
-        return str_inf.rstrip('\n')
-
-    def region_sta_inf_view(self):
-        if self.x_time_s and self.menu_region.text() == MENU_REGION_TEXT[1]:
-            sta_inf = self.region_sta_inf_cal()
-
-            region = self.lr.getRegion()
-            sys_y = self.plot.getViewBox().mapFromView(QtCore.QPointF(0, self.plot.viewRange()[1][1]))
-
-            self.text.setPos(region[1], sys_y.y())
-            self.text.setText(sta_inf)
-
-    def menu_context_pause(self):
-        if self.menu_pause.text() == MENU_PAUSE_TEXT[1]:
-            self.menu_pause.setText(MENU_PAUSE_TEXT[0])
-            self.wave_update_start()
-        else:
-            self.menu_pause.setText(MENU_PAUSE_TEXT[1])
-            self.wave_update_stop()
-
-    def menu_context_region(self):
-        if self.menu_region.text() == MENU_REGION_TEXT[0]:
-            self.menu_region.setText(MENU_REGION_TEXT[1])
-            view_range_x = self.plot.viewRange()[0]
-            x1 = (view_range_x[0] + view_range_x[1]) / 2 - 0.5
-            x2 = (view_range_x[0] + view_range_x[1]) / 2 + 0.5
-            sys_x1 = self.vb.mapFromView(QtCore.QPointF(x1, 0))
-            sys_x2 = self.vb.mapFromView(QtCore.QPointF(x2, 0))
-            self.lr.setParentItem(self.plot.getViewBox())
-            self.lr.setRegion([sys_x1, sys_x2])
-            self.text.setParentItem(self.plot.getViewBox())
-            view_range_y = self.plot.viewRange()[1]
-            sys_y = self.vb.mapFromView(QtCore.QPointF(0, view_range_y[1]))
-            self.text.setPos(sys_x2.x(), sys_y.y())
-        else:
-            self.menu_region.setText(MENU_REGION_TEXT[0])
-            self.vb.removeItem(self.lr)
-            self.vb.removeItem(self.text)
-
-    def go_back_wave_front(self):
-        if self.curve_move_pause:
-            self.curve_max_point = len(self.x_time_s)
-            self.curve_move_pause = False
-
-
-def wave_data(data):
-    if wave_pause_flag.value:
-        wave_data_q.put(data)
-
-
-def wave_cmd(cmd):
-    wave_cmd_q.put(cmd)
-
-
-def wave_init():
-    global wave_data_q, wave_run_flag, wave_pause_flag, wave_cmd_q
-
-    wave_pause_flag = Value('i')
-    wave_run_flag = Value('i')
-    wave_data_q = Queue()
-    wave_cmd_q = Queue()
-
-    wave_run_flag.value = 0
-    wave_pause_flag.value = 0
-
-
-def wave_update():
-    wave_obj.wave_update()
-
-
-def wave_run(run_flag, pause_flag, data_q, cmd_q, cfg):
-    global wave_obj
-
-    run_flag.value = 1
-
-    win = pg.GraphicsLayoutWidget(show=True)
-    win.resize(1000, 700)
-    win.setWindowTitle('Live waveforms')
-    win.addLabel("<b>Live waveforms</b>")
-    label_xy = pg.LabelItem(justify='right')
-    label_odr = pg.LabelItem(justify='right')
-    win.nextRow()
-    win.addItem(label_xy)
-    win.nextRow()
-    win.addItem(label_odr)
-    win.nextRow()
-
-    pg.setConfigOptions(antialias=True)
-
-    plot = win.addPlot()
-
-    pen_color = [(255, 0, 0),
-                 (0, 255, 0),
-                 (0, 0, 255),
-                 (128, 0, 128),
-                 (255, 255, 0),
-                 (255, 255, 255)]
-    wave_obj = Waveform(pause_flag, data_q, cmd_q, plot, pen_color, cfg['axis_name'], cfg['y_range'],
-                        y_text=cfg['y_text'], y_unit='', label_xy=label_xy, label_odr=label_odr)
-
-    wave_obj.wave_update_start()
-    timer = QtCore.QTimer()
-    timer.timeout.connect(wave_obj.wave_update)
-    timer.start(10)
-    pg.exec()
-
-    pause_flag.value = 0
-    run_flag.value = 0
-    wave_queue_clr(data_q)
-
-
-def startup_wave(y_range, y_text, axis_name):
-    if wave_run_flag.value == 0:
-        wave_run_flag.value = 1
-
-        wave_config = {'y_range': y_range, 'y_text': y_text, 'axis_name': axis_name}
-        wave_pro = Process(target=wave_run, args=(wave_run_flag, wave_pause_flag, wave_data_q, wave_cmd_q, wave_config),
-                           daemon=True)
-        wave_pro.start()
-
-        return True
-    else:
-        return False
+            self._frozen = None
+            self.region_toggle.setChecked(False)
+        self.pause.setText('Resume live' if paused else 'Pause')
+        self.render(force=True)
+
+    def _set_span(self):
+        self._settings['wave_span_s'] = self.span.currentData()
+        self._dirty()
+        if self._frozen is not None and len(self._frozen):
+            end = self._frozen[-1, 0]
+            self.plot.setXRange(max(0, end - self.span.currentData()), max(self.span.currentData(), end), padding=0)
+        self.render(force=True)
+
+    def _apply_y_range(self):
+        self.plot.enableAutoRange(axis='y', enable=self.auto_y.isChecked())
+        if not self.auto_y.isChecked():
+            self.plot.setYRange(*self._settings['y_range'], padding=0)
+
+    def _set_auto_y(self, enabled):
+        self._settings['wave_auto_y'] = enabled
+        self._apply_y_range()
+        self._dirty()
+
+    def _set_region(self, enabled):
+        self.stats.setVisible(enabled)
+        self.region.setVisible(enabled)
+        if enabled:
+            self.pause.setChecked(True)
+            lower, upper = self.plot.viewRange()[0]
+            width = upper - lower
+            self.region.setRegion((lower + width * 0.25, upper - width * 0.25))
+            self._update_statistics()
+
+    def _selected_data(self):
+        data = self._frozen if self._frozen is not None else self._buffer.snapshot()
+        if self.region_toggle.isChecked() and len(data):
+            data = region_data(data, *self.region.getRegion())
+        return data
+
+    def _update_statistics(self):
+        data = self._selected_data()
+        for index, name in enumerate(self._names):
+            values = trace_statistics(data[:, index + 1])
+            cells = [name] + ([str(values[0])] + [f'{value:.6g}' for value in values[1:]] if values else ['-'] * 6)
+            for column, text in enumerate(cells):
+                item = QTableWidgetItem(text)
+                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                self.stats.setItem(index, column, item)
+
+    def export_csv(self):
+        data = self._selected_data()
+        if not len(data):
+            self._notify('No waveform samples to export.', True)
+            return
+        default = self._directory / datetime.now().strftime('waveform-%Y%m%d-%H%M%S.csv')
+        filename, _ = QFileDialog.getSaveFileName(self, 'Export waveform CSV', str(default), 'CSV files (*.csv)',
+                                                   options=QFileDialog.Option.DontUseNativeDialog)
+        if filename:
+            try:
+                write_waveform_csv(Path(filename), self._names, data)
+                self._notify(f'Exported {len(data):,} waveform samples.', False)
+            except OSError as error:
+                self._notify(str(error), True)
+
+    def clear(self):
+        self.region_toggle.setChecked(False)
+        self._buffer.clear()
+        self._frozen = None
+        self.pause.setChecked(False)
+        self.render(force=True)

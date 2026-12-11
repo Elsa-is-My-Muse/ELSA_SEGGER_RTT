@@ -10,6 +10,8 @@ dist/
 config.json
 logs/
 capture-*.txt
+capture-*.bin
+waveform-*.csv
 output-*.txt
 *.log
 *.msi
