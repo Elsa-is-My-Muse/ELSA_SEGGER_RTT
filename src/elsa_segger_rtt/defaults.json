@@ -1,0 +1,20 @@
+{
+    "jk_chip": ["Cortex-M4", "Cortex-M0", "Cortex-M3", "Cortex-M7", "Cortex-M33"],
+    "jk_con_reset": false,
+    "jk_speed": 4000,
+    "hw_sel": "1",
+    "filter": "",
+    "filter_en": false,
+    "filter_inverse": false,
+    "font": ["Consolas", "Calibri"],
+    "font_size": 12,
+    "user_input_data": [],
+    "curves_name": "X&&Y&&Z",
+    "y_range": [-100, 100],
+    "y_label_text": "Value",
+    "ser_baud": [115200, 9600, 19200, 38400, 57600, 230400],
+    "ser_com": "",
+    "char_format": "asc",
+    "line_break": "\n",
+    "rtt_block_address": ["", ""]
+}
