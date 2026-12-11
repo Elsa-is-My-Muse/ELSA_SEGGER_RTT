@@ -5,25 +5,27 @@
 1. Connect the probe to the target over SWD. Confirm that the target is powered and running firmware with RTT enabled.
 2. Open **Settings**, select **J-Link**, and enter a device name recognized by the installed J-Link software. Set the SWD speed in kHz. Enable **Reset on connect** if you intend to reset the target.
 3. Leave **RTT address and search size** empty to use the J-Link RTT discovery mechanism. For a manual search, enter a 4-byte-aligned start address and a size in bytes as two hexadecimal values separated by a space, such as `0x20000000 0x1000`. Use a readable RAM range for your target. A marker found in the range takes precedence over the supplied start address.
-4. Save the settings and select **Connect J-Link**. The terminal uses RTT channel 0.
+4. Set **RX channel (up)** to the firmware buffer that sends data to the PC and **TX channel (down)** to the buffer that receives data from the PC. Both default to `0`. Leave TX blank for receive-only operation.
+5. Save the settings and select **Connect J-Link**. Check that the firmware initializes RTT and configures the selected channels if the connection reports a missing control block or channel.
 
 ## Connect to a serial port
 
 1. Open **Settings** and select **Serial**.
-2. Select the port and enter or choose the baud rate. The connection uses 8 data bits, no parity, and one stop bit.
+2. Select the port and match the baud rate, data bits, parity, stop bits, and flow control to the device. The defaults are 115200 baud, 8 data bits, no parity, one stop bit, and no flow control. Select RTS/CTS for hardware flow control or XON/XOFF for software flow control if your device uses it.
 3. Save the settings and select **Connect serial**.
 
 ## Read, filter, and capture output
 
-- Choose **ASCII**, **UTF-8**, or **Hex** in **Settings**. Text filters operate on complete lines.
-- Open **Filters**, enter one or more literal strings separated by `&&`, and enable **Filter output**. For example, `DEBUG&&TRACE` matches lines that contain either word. **Keep matches** switches from excluding matching lines to keeping them.
-- Select **Enable timestamps** to add local time to text output. **Start capture** saves incoming display output as it arrives. **Save output** saves the current terminal contents. **Open logs** shows the capture folder in Explorer.
-- A text line can include the color marker `BDSCOL(decimal_rgb)`. For example, `BDSCOL(16711680)Example output` displays the line in red. The marker is removed from the formatted output.
+- Choose **ASCII**, **UTF-8**, or **Hex** in **Settings**. Unfiltered text appears as it arrives, including prompts without a newline. Active text filters wait for a line feed and skip lines longer than 65,536 characters.
+- Open **Filters**, enter one or more literal strings separated by `&&`, and enable **Filter output**. `DEBUG&&TRACE` matches lines that contain either word. **Keep matches** switches from excluding matching lines to keeping them.
+- Select **Enable timestamps** to prefix text lines with local time. **Start capture** records incoming display output after filtering. The terminal keeps the most recent 500,000 characters in its scrollback. **Save output** saves that scrollback. **Open logs** shows the capture folder in Explorer.
+- Prefix a text line with `BDSCOL(decimal_rgb)` to set its color. `BDSCOL(16711680)Example output` displays the line in red with the marker removed.
 
 ## Send data
 
-- Use **Text** to send UTF-8. A single line ending can be configured in **Settings**. Parenthesized annotations are removed from text before sending.
+- Use **Text** to send UTF-8. Choose **None**, **LF**, **CR**, or **CRLF** in **Settings**. Parenthesized annotations are removed from text before sending.
 - Use **Hex** to send space-separated byte values such as `01 0A FF`. Hex sends use the supplied bytes directly.
+- If the selected connection accepts only part of a send, the terminal reports the accepted byte count. Check the target state before resending.
 - Use **History** or the Up and Down keys while the input field has focus. History is stored in the local settings file.
 
 ## Plot telemetry

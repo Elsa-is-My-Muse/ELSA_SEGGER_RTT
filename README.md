@@ -1,6 +1,6 @@
 # ELSA_SEGGER_RTT
 
-ELSA_SEGGER_RTT is a Windows desktop console for receiving and sending data over SEGGER RTT or a serial port. It can filter live output, save captures locally, and plot compatible telemetry as waveforms.
+ELSA_SEGGER_RTT is a Windows desktop console for receiving and sending data over SEGGER RTT or a serial port. It supports independent RTT receive and send channels, configurable serial framing and flow control, live text and hex output, local captures, and waveform plots.
 
 ## Requirements
 
@@ -18,7 +18,7 @@ py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m elsa_segger_rtt
 ```
 
-Open **Settings**, choose **J-Link** or **Serial**, and configure the target. Save the settings, then select **Connect J-Link** or **Connect serial**. See the [usage guide](docs/usage.md) for RTT address search, text and hex input, filtering, and waveform packets.
+Open **Settings**, choose **J-Link** or **Serial**, and configure the target. Save the settings, then select **Connect J-Link** or **Connect serial**. See the [usage guide](docs/usage.md) for channel selection, serial settings, filtering, and waveform packets.
 
 ## Repository layout
 
@@ -27,6 +27,7 @@ Open **Settings**, choose **J-Link** or **Serial**, and configure the target. Sa
 | `src/elsa_segger_rtt/` | Desktop UI, transports, waveform viewer, and default settings |
 | `docs/` | Usage, local storage, and build instructions |
 | `packaging/` | PyInstaller specification for Windows |
+| `tests/` | Transport and terminal regression tests |
 
 Settings and captures are stored under `%LOCALAPPDATA%\ELSA_SEGGER_RTT`. The application uses a local J-Link or serial connection. See the [development guide](docs/development.md) to build a Windows executable.
 

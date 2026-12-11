@@ -1,133 +1,95 @@
+"""Shared receive decoding, buffering, and waveform packet dispatch."""
+
+import codecs
 import re
-import threading
-from queue import Queue
-from datetime import datetime
-import binascii
+from queue import Empty, Queue
 
-thread_lock = threading.Lock()
+from .stream import LineBuffer
 
 
-def find_key(text, key):
-    pattern = fr"{key}\((\d+)\)"
-    match = re.search(pattern, text)
-    if match:
-        sn_value = int(match.group(1))
-        return sn_value
-    return None
-
-
-def find_group(text, key):
-    pattern = fr"{key}\*(\d+)\((-?\d+\.?\d*),(-?\d+\.?\d*),(-?\d+\.?\d*)\)"
-    match = re.search(pattern, text)
-    if match:
-        n = int(match.group(1))
-        x = int(match.group(2))/(10**n) if n != 0 else int(match.group(2))
-        y = int(match.group(3))/(10**n) if n != 0 else int(match.group(3))
-        z = int(match.group(4))/(10**n) if n != 0 else int(match.group(4))
-        return [x, y, z]
-    return []
+READ_BYTES = 8_192
+RECEIVE_QUEUE_CHUNKS = 64
+DLOG_SAMPLE = re.compile(
+    r'\bM\*([0-9]{1,2})\(\s*([+-]?[0-9]{1,20})\s*,\s*'
+    r'([+-]?[0-9]{1,20})\s*,\s*([+-]?[0-9]{1,20})\s*\)'
+)
 
 
 class Transport:
-    def __init__(self, err_cb, warn_cb, tag_detect_timeout_s, read_rtt_data_interval_s, char_format, **kwargs):
+    def __init__(self, err_cb, warn_cb, char_format='asc'):
+        if char_format not in ('asc', 'utf-8', 'hex'):
+            raise ValueError('Select ASCII, UTF-8, or Hex as the receive format.')
         self.err_cb = err_cb
         self.warn_cb = warn_cb
-        self.raw_data_save = False
-        self.timestamp_open = False
-        self.rx_str = ''
         self.char_format = char_format
-        self.data_queue = Queue()
-        self.M_cb = []
-        self.thread_run_interval_s = read_rtt_data_interval_s
-        self.tag_detect_timeout = self.tag_detect_timeout_init = tag_detect_timeout_s / self.thread_run_interval_s
+        self._waveform_callbacks = []
+        self._reset_receive()
 
-    def hw_open(self, **kwargs):
-        pass
+    def _reset_receive(self):
+        self._receive_queue = Queue(maxsize=RECEIVE_QUEUE_CHUNKS)
+        self._telemetry = LineBuffer()
+        self._utf8_decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
+        self._trailing_backslash = ''
+        self._read_failed = False
 
-    def hw_is_open(self):
-        pass
-
-    def hw_close(self):
-        pass
-
-    def hw_set_char_format(self, c_format):
-        self.char_format = c_format
-
-    def hw_data_handle(self, s1):
-        self.rx_str += s1
-        if len(s1) > 0:
-            if self.timestamp_open:
-                t = '[' + datetime.now().strftime('%Y-%m-%d %H:%M:%S.%f')[0:-3] + '] '
-                s1 = s1.replace('\n', '\n' + t)
-            self.data_queue.put(s1)
-
-        s_total_len = len(self.rx_str)
-        if s_total_len > 10:
-            tag_dlog = re.findall(r"(TAG=DLOG.+?\n)", self.rx_str)
-
-            for v in tag_dlog:
-                self.dlog_pack_handle(v)
-
-            if tag_dlog:
-                tag_start_idx = 0
-                # Retain any data following the last complete packet.
-                for v in tag_dlog:
-                    tag_idx = self.rx_str.find('TAG=DLOG', tag_start_idx)
-                    tag_start_idx = tag_idx + len(v)
-                if tag_start_idx < s_total_len:
-                    self.rx_str = self.rx_str[tag_start_idx:]
-                else:
-                    self.rx_str = ''
-
-            if tag_dlog:
-                self.tag_detect_timeout = self.tag_detect_timeout_init
-            if self.tag_detect_timeout:
-                self.tag_detect_timeout = self.tag_detect_timeout - 1
-            else:
-                self.rx_str = ''
-
-    def hw_data_hex_handle(self, byte_stream):
-        if byte_stream != b'':
-            hex_string = binascii.hexlify(byte_stream).decode()
-            hex_string = ' '.join([hex_string[i:i + 2] for i in range(0, len(hex_string), 2)])
-            self.data_queue.put(' ' + hex_string + '\n')
-
-    def hw_write(self, data):
-        pass
-
-    def hw_para_init(self):
-        self.rx_str = ''
-        self.data_queue.queue.clear()
-
-    def get_raw_data_state(self):
-        return self.raw_data_save
-
-    def reg_dlog_M_callback(self, cb):
-        self.M_cb.append(cb)
-
-    def dlog_pack_handle(self, sub):
+    def hw_read(self):
+        if self._read_failed or self._receive_queue.full():
+            return
         try:
-            thread_lock.acquire()
-            raw_data = find_group(sub, 'M')
+            data = self._read_bytes()
+        except (OSError, ValueError, RuntimeError) as error:
+            self._read_failed = True
+            self.err_cb(str(error))
+            return
+        if data:
+            text = self._decode(data)
+            if text:
+                self._receive_queue.put_nowait(text)
+                self._dispatch_telemetry(text)
 
-            if len(raw_data) >= 3:
-                for cb in self.M_cb:
-                    cb(raw_data)
-        except Exception as e:
-            self.warn_cb(f'Waveform packet error: {e}\n')
-        finally:
-            thread_lock.release()
+    def _decode(self, data, final=False):
+        if self.char_format == 'asc':
+            return data.decode('latin-1')
+        if self.char_format == 'hex':
+            return ' ' + data.hex(' ') + '\n' if data else ''
+        text = self._trailing_backslash + self._utf8_decoder.decode(data, final=final)
+        if not final and text.endswith('\\'):
+            self._trailing_backslash = '\\'
+            text = text[:-1]
+        else:
+            self._trailing_backslash = ''
+        # Preserve escaped newlines used by existing UTF-8 streams.
+        return text.replace(r'\n', '\n')
 
-    def open_timestamp(self):
-        self.timestamp_open = True
+    def _dispatch_telemetry(self, text):
+        if self.char_format == 'hex' or not self._waveform_callbacks:
+            return
+        for line in self._telemetry.feed(text):
+            if not line:
+                continue
+            _, marker, fields = line.partition('TAG=DLOG')
+            packet = DLOG_SAMPLE.search(fields) if marker else None
+            if packet:
+                scale = int(packet.group(1))
+                samples = [int(part) / 10**scale for part in packet.groups()[1:]]
+                for callback in self._waveform_callbacks:
+                    try:
+                        callback(samples)
+                    except Exception as error:
+                        self.warn_cb(f'Waveform packet error: {error}')
 
-    def close_timestamp(self):
-        self.timestamp_open = False
+    def reg_dlog_M_callback(self, callback):
+        self._waveform_callbacks.append(callback)
 
-    def get_read_data_time_interval_s(self):
-        return self.thread_run_interval_s
-
-    def read_data_queue(self, data):
-        q_size = self.data_queue.qsize()
-        for _ in range(0, q_size):
-            data.append(self.data_queue.get())
+    def read_output(self, final=False):
+        chunks = []
+        for _ in range(RECEIVE_QUEUE_CHUNKS):
+            try:
+                chunks.append(self._receive_queue.get_nowait())
+            except Empty:
+                break
+        if final:
+            tail = self._decode(b'', final=True)
+            chunks.append(tail)
+            self._dispatch_telemetry(tail)
+        return ''.join(chunks)

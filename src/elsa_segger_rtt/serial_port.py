@@ -3,7 +3,15 @@
 import serial
 from serial.tools import list_ports
 
-from .transport import Transport
+from .transport import READ_BYTES, Transport
+
+
+SERIAL_DATA_BITS = {'5': serial.FIVEBITS, '6': serial.SIXBITS,
+                    '7': serial.SEVENBITS, '8': serial.EIGHTBITS}
+SERIAL_PARITIES = {'None': serial.PARITY_NONE, 'Even': serial.PARITY_EVEN, 'Odd': serial.PARITY_ODD,
+                   'Mark': serial.PARITY_MARK, 'Space': serial.PARITY_SPACE}
+SERIAL_STOP_BITS = {'1': serial.STOPBITS_ONE, '1.5': serial.STOPBITS_ONE_POINT_FIVE, '2': serial.STOPBITS_TWO}
+SERIAL_FLOW_CONTROL = {'None': 'none', 'RTS/CTS': 'rtscts', 'XON/XOFF': 'xonxoff'}
 
 
 def port_names():
@@ -11,26 +19,29 @@ def port_names():
 
 
 class SerialTransport(Transport):
-    def __init__(self, err_cb, warn_cb, tag_detect_timeout_s=6.0,
-                 read_rtt_data_interval_s=0.002, char_format='asc'):
-        super().__init__(err_cb, warn_cb, tag_detect_timeout_s, read_rtt_data_interval_s, char_format)
+    def __init__(self, err_cb, warn_cb, char_format='asc'):
+        super().__init__(err_cb, warn_cb, char_format)
         self.ser = serial.Serial(timeout=0, write_timeout=1)
-        self.bytes_data = b''
-        self.idle_ticks = 0
 
-    def hw_open(self, port, baud=115200, rx_buffer_size=10240):
-        self.hw_para_init()
-        self.bytes_data = b''
-        self.idle_ticks = 0
-        self.ser.port = port
-        self.ser.baudrate = baud
+    def hw_open(self, port, baud=115200, data_bits=8, parity='N', stop_bits=1, flow_control='none'):
+        if flow_control not in SERIAL_FLOW_CONTROL.values():
+            raise ValueError('Select a supported serial flow control mode.')
+        self._reset_receive()
         try:
-            self.ser.set_buffer_size(rx_buffer_size)
+            self.ser.port = port
+            self.ser.baudrate = baud
+            self.ser.bytesize = data_bits
+            self.ser.parity = parity
+            self.ser.stopbits = stop_bits
+            self.ser.xonxoff = flow_control == 'xonxoff'
+            self.ser.rtscts = flow_control == 'rtscts'
             self.ser.open()
+            if hasattr(self.ser, 'set_buffer_size'):
+                self.ser.set_buffer_size(10_240)
             self.ser.reset_input_buffer()
-        except (OSError, ValueError):
+        except (OSError, ValueError) as error:
             self.hw_close()
-            raise
+            raise RuntimeError(f'Serial connection failed. {error}') from error
 
     def hw_close(self):
         if self.ser.is_open:
@@ -40,24 +51,15 @@ class SerialTransport(Transport):
         return self.ser.is_open
 
     def hw_write(self, data):
-        self.ser.write(bytes(data))
-
-    def hw_read(self):
         try:
-            incoming = self.ser.read_all()
-            if self.char_format == 'hex':
-                self.hw_data_hex_handle(incoming)
-            elif self.char_format == 'asc':
-                self.hw_data_handle(incoming.decode('latin-1'))
-            elif self.char_format == 'utf-8':
-                if incoming:
-                    self.bytes_data += incoming
-                    self.idle_ticks = int(0.006 / self.thread_run_interval_s)
-                elif self.idle_ticks:
-                    self.idle_ticks -= 1
-                if self.bytes_data and self.idle_ticks == 0:
-                    text = self.bytes_data.decode('utf-8', errors='ignore')
-                    self.hw_data_handle(text.replace(r'\n', '\n'))
-                    self.bytes_data = b''
-        except (OSError, ValueError) as error:
-            self.err_cb(f'Serial: {error}')
+            return self.ser.write(data)
+        except serial.SerialTimeoutException as error:
+            raise RuntimeError('Serial send timed out. The transmitted byte count is unknown.') from error
+        except OSError as error:
+            raise RuntimeError(f'Serial send failed. {error}') from error
+
+    def _read_bytes(self):
+        try:
+            return self.ser.read(min(self.ser.in_waiting, READ_BYTES))
+        except OSError as error:
+            raise RuntimeError(f'Serial receive failed. {error}') from error

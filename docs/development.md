@@ -8,9 +8,9 @@ py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m elsa_segger_rtt
 ```
 
-`app.py` owns the terminal and settings dialogs. `transport.py` handles incoming text, receive queues, and waveform packet dispatch. `jlink.py` and `serial_port.py` implement the respective connections. `waveform.py` runs the plot in a child process.
+`app.py` owns the terminal and settings dialogs. `stream.py` assembles and formats terminal output. `transport.py` handles receive decoding, queues, and waveform packet dispatch. `jlink.py` and `serial_port.py` implement the respective connections. `waveform.py` runs the plot in a child process.
 
-The Tk GUI reads the scroll position through its widget API. The waveform viewer observes mouse press and release with a Qt scene event filter. Install the declared PySimpleGUI and pyqtgraph dependencies directly from PyPI.
+The Tk GUI appends output in batches, trims scrollback, and follows incoming text when scrolled to the bottom. The waveform viewer observes mouse press and release with a Qt scene event filter. Install the declared PySimpleGUI and pyqtgraph dependencies directly from PyPI.
 
 ## Build for Windows
 
@@ -23,8 +23,9 @@ Start `dist\ELSA_SEGGER_RTT\ELSA_SEGGER_RTT.exe` to check the build. Keep the ex
 ## Verify changes
 
 ```powershell
-.\.venv\Scripts\python.exe -m compileall -q src
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+.\.venv\Scripts\python.exe -m compileall -q src tests
 .\.venv\Scripts\python.exe -m pip check
 ```
 
-Launch the terminal and open **Settings** as a smoke test. To check I/O, connect to a known serial port or to RTT-enabled firmware and send a short test message. To verify plotting, send the example packet in the [usage guide](usage.md) repeatedly and open **Waveforms**.
+The tests use a simulated probe and pySerial loopback with no connected hardware. Launch the terminal and open **Settings** as a desktop smoke test. Check physical I/O with a known serial port and with RTT-enabled firmware that exposes the selected up and down channels. To verify plotting, open **Waveforms** and send the example packet repeatedly. See [Usage](usage.md#plot-telemetry).

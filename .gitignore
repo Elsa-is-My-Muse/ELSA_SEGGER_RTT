@@ -9,7 +9,8 @@ build/
 dist/
 config.json
 logs/
-aaa_log/
+capture-*.txt
+output-*.txt
 *.log
 *.msi
 *.exe
